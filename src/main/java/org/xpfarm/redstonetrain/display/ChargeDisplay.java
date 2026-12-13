@@ -37,13 +37,25 @@ import org.xpfarm.redstonetrain.train.Train;
  * {@link #show}/{@link #update}/{@link #hide} touch live {@link Player}s, and their
  * rendering is validated at gate 7a. When {@code display.bossbar-enabled} is false
  * every method is a no-op.
+ *
+ * <p>Cost: riders of one train share one bar, indexed by locomotive, and a bar is only
+ * rewritten when its rounded text would change, so the movement loop's periodic
+ * {@link #update} is a map lookup for trains nobody is riding.
  */
 public final class ChargeDisplay {
 
     private final RtConfig config;
 
-    /** One entry per rider currently shown a bar. Main-thread only, like the registry. */
-    private final Map<UUID, Viewer> viewers = new HashMap<>();
+    /**
+     * One shared bar per locomotive that has riders. Adventure pushes a bar's
+     * name/progress changes to every viewer, so riders of the same train share one bar
+     * and {@link #update} is a single map lookup instead of a scan of every rider.
+     * Main-thread only, like the registry.
+     */
+    private final Map<UUID, TrainBar> barsByLocomotive = new HashMap<>();
+
+    /** Which locomotive's bar each rider is viewing. */
+    private final Map<UUID, UUID> locomotiveByViewer = new HashMap<>();
 
     public ChargeDisplay(RtConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -57,47 +69,61 @@ public final class ChargeDisplay {
             return;
         }
         hide(player);
-        BossBar bar = BossBar.bossBar(name(train), progress(train.charge(), config.chargeMax()),
-                BossBar.Color.RED, BossBar.Overlay.PROGRESS);
-        viewers.put(player.getUniqueId(), new Viewer(player, bar, train.locomotiveId()));
-        player.showBossBar(bar);
+        TrainBar trainBar = barsByLocomotive.computeIfAbsent(train.locomotiveId(), id -> {
+            TrainBar created = new TrainBar(BossBar.bossBar(Component.empty(), 0.0f,
+                    BossBar.Color.RED, BossBar.Overlay.PROGRESS));
+            created.refresh(train, config);
+            return created;
+        });
+        trainBar.viewers.put(player.getUniqueId(), player);
+        locomotiveByViewer.put(player.getUniqueId(), train.locomotiveId());
+        player.showBossBar(trainBar.bar);
     }
 
     /**
-     * Refreshes the bar of every rider currently viewing this train. Adventure boss
-     * bars push name/progress changes to all their viewers, so mutating the shared
-     * instance is enough.
+     * Refreshes this train's shared bar, if anyone is viewing it. Cheap when nothing
+     * changed: the bar is only rewritten when the displayed percent, speed, or car
+     * count differs from what it already shows, so calling this from the movement loop
+     * costs one map lookup for a train without riders.
      */
     public void update(Train train) {
-        for (Viewer viewer : viewers.values()) {
-            if (viewer.locomotiveId().equals(train.locomotiveId())) {
-                viewer.bar().name(name(train));
-                viewer.bar().progress(progress(train.charge(), config.chargeMax()));
-            }
+        TrainBar trainBar = barsByLocomotive.get(train.locomotiveId());
+        if (trainBar != null) {
+            trainBar.refresh(train, config);
         }
+    }
+
+    /** Whether any rider currently has a bar (lets the movement loop skip HUD work). */
+    public boolean hasViewers() {
+        return !locomotiveByViewer.isEmpty();
     }
 
     /** Hides and forgets this rider's bar, if any. */
     public void hide(Player player) {
-        Viewer viewer = viewers.remove(player.getUniqueId());
-        if (viewer != null) {
-            player.hideBossBar(viewer.bar());
+        UUID locomotiveId = locomotiveByViewer.remove(player.getUniqueId());
+        if (locomotiveId == null) {
+            return;
+        }
+        TrainBar trainBar = barsByLocomotive.get(locomotiveId);
+        if (trainBar == null) {
+            return;
+        }
+        trainBar.viewers.remove(player.getUniqueId());
+        player.hideBossBar(trainBar.bar);
+        if (trainBar.viewers.isEmpty()) {
+            barsByLocomotive.remove(locomotiveId);
         }
     }
 
     /** Hides every bar (plugin shutdown). */
     public void hideAll() {
-        for (Viewer viewer : viewers.values()) {
-            viewer.player().hideBossBar(viewer.bar());
+        for (TrainBar trainBar : barsByLocomotive.values()) {
+            for (Player viewer : trainBar.viewers.values()) {
+                viewer.hideBossBar(trainBar.bar);
+            }
         }
-        viewers.clear();
-    }
-
-    private Component name(Train train) {
-        double speed = displaySpeed(train.engineOn(), train.charge(), train.carCount(),
-                train.speedPreset(), config);
-        return Component.text(
-                format(train.charge(), config.chargeMax(), speed, train.carCount()));
+        barsByLocomotive.clear();
+        locomotiveByViewer.clear();
     }
 
     // ------------------------------------------------- pure, headless-testable
@@ -143,7 +169,39 @@ public final class ChargeDisplay {
                 SpeedModel.presetMultiplier(preset, cfg), cfg);
     }
 
-    /** One rider's bar and the train it tracks. */
-    private record Viewer(Player player, BossBar bar, UUID locomotiveId) {
+    /**
+     * Change-detection key for a bar: the rounded values the text shows. Two states
+     * with the same key render identical text, so the bar is left untouched.
+     */
+    static long displayKey(double charge, double chargeMax, double speedBlocksPerTick, int cars) {
+        long percent = chargeMax > 0.0
+                ? Math.round(Math.clamp(charge / chargeMax, 0.0, 1.0) * 100.0)
+                : 0L;
+        long tenthsPerSecond = Math.round(speedBlocksPerTick * 200.0);
+        return (percent << 48) | (tenthsPerSecond << 16) | (cars & 0xFFFFL);
+    }
+
+    /** One train's shared bar, its riders, and the key of what it currently shows. */
+    private static final class TrainBar {
+        final BossBar bar;
+        final Map<UUID, Player> viewers = new HashMap<>();
+        long shownKey = Long.MIN_VALUE;
+
+        TrainBar(BossBar bar) {
+            this.bar = bar;
+        }
+
+        void refresh(Train train, RtConfig config) {
+            double speed = displaySpeed(train.engineOn(), train.charge(), train.carCount(),
+                    train.speedPreset(), config);
+            long key = displayKey(train.charge(), config.chargeMax(), speed, train.carCount());
+            if (key == shownKey) {
+                return;
+            }
+            shownKey = key;
+            bar.name(Component.text(
+                    format(train.charge(), config.chargeMax(), speed, train.carCount())));
+            bar.progress(progress(train.charge(), config.chargeMax()));
+        }
     }
 }

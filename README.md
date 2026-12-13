@@ -32,6 +32,14 @@ More cars means a slower train, up to a soft cap of six per locomotive. All tuni
 | `/redstonetrain info` | `redstonetrain.use` (default: all) | Show stats of the train you are looking at |
 | `/redstonetrain reload` | `redstonetrain.admin` (default: op) | Reload the configuration |
 
+`redstonetrain.use` (default: everyone) also gates the rest of the plugin. Without it a player cannot
+craft the Locomotive or Train Wrench, place a Locomotive, ride or right-click any train member, or
+have a minecart they place auto-couple onto a train.
+
+The movement task only runs while at least one engine is on, and rider boss bars refresh four times
+a second and only when the shown value changes, so parked trains and an empty server cost nothing
+per tick.
+
 ## Roadmap
 
 - **v0.2.0** — pair locomotives for faster/longer trains; charging-station blocks.

@@ -159,6 +159,19 @@ public final class TrainRegistry {
         return train != null ? train : byCar.get(entityId);
     }
 
+    /**
+     * Whether any registered train has its engine on. The movement task runs only while
+     * this is true, so an idle server pays nothing per tick.
+     */
+    public boolean anyEngineOn() {
+        for (Train train : byLocomotive.values()) {
+            if (train.engineOn()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Unmodifiable live view of every registered train. */
     public Collection<Train> all() {
         return Collections.unmodifiableCollection(byLocomotive.values());

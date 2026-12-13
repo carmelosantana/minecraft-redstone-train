@@ -233,4 +233,17 @@ class TrainRegistryTest {
         assertThrows(IllegalStateException.class,
                 () -> registry.pruneCar(unregistered, car));
     }
+
+    @Test
+    void anyEngineOnTracksWhetherTheMovementTaskHasWork() {
+        TrainRegistry registry = new TrainRegistry();
+        assertFalse(registry.anyEngineOn(), "empty registry: nothing to tick");
+        Train train = new Train(UUID.randomUUID());
+        registry.register(train);
+        assertFalse(registry.anyEngineOn(), "parked train: nothing to tick");
+        train.setEngineOn(true);
+        assertTrue(registry.anyEngineOn());
+        train.setEngineOn(false);
+        assertFalse(registry.anyEngineOn());
+    }
 }

@@ -27,6 +27,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityPlaceEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.vehicle.VehicleCreateEvent;
 import org.bukkit.event.vehicle.VehicleDestroyEvent;
@@ -79,6 +80,12 @@ public final class CouplingListener implements Listener {
      */
     private final Set<Location> pendingLocomotivePlacements = new HashSet<>();
 
+    /**
+     * Minecarts just placed by a player without {@link UsePermission#NODE}; their
+     * {@link VehicleCreateEvent} skips auto-coupling. Swept one tick later.
+     */
+    private final Set<UUID> noCouple = new HashSet<>();
+
     public CouplingListener(Plugin plugin, RtConfig config, TrainRegistry registry,
                             TrainCodec codec, RtItems items, RtKeys keys) {
         this.plugin = Objects.requireNonNull(plugin, "plugin");
@@ -100,7 +107,8 @@ public final class CouplingListener implements Listener {
     public void onPlayerInteract(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_BLOCK
                 || event.useItemInHand() == Event.Result.DENY
-                || !items.isLocomotive(event.getItem())) {
+                || !items.isLocomotive(event.getItem())
+                || !UsePermission.allows(event.getPlayer())) {
             return;
         }
         Block clicked = event.getClickedBlock();
@@ -115,10 +123,29 @@ public final class CouplingListener implements Listener {
                 () -> pendingLocomotivePlacements.remove(key));
     }
 
+    /**
+     * A minecart placed by a player without permission must not auto-couple onto a
+     * train. {@code EntityPlaceEvent} carries the player and fires before the cart is
+     * added to the world (and so before its {@link VehicleCreateEvent}).
+     */
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.MONITOR)
+    public void onEntityPlace(EntityPlaceEvent event) {
+        if (!(event.getEntity() instanceof Minecart cart) || event.getPlayer() == null
+                || UsePermission.allows(event.getPlayer())) {
+            return;
+        }
+        UUID id = cart.getUniqueId();
+        noCouple.add(id);
+        plugin.getServer().getScheduler().runTask(plugin, () -> noCouple.remove(id));
+    }
+
     @EventHandler(ignoreCancelled = true)
     public void onVehicleCreate(VehicleCreateEvent event) {
         if (!(event.getVehicle() instanceof Minecart cart)) {
             return;
+        }
+        if (noCouple.remove(cart.getUniqueId())) {
+            return; // placed by a player without redstonetrain.use
         }
         if (pendingLocomotivePlacements.remove(cart.getLocation().getBlock().getLocation())) {
             registerNewLocomotive(cart);

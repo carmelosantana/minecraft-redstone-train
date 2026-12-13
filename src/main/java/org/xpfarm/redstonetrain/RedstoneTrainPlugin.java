@@ -32,6 +32,7 @@ import org.xpfarm.redstonetrain.item.RtKeys;
 import org.xpfarm.redstonetrain.item.RtRecipes;
 import org.xpfarm.redstonetrain.listener.CouplingListener;
 import org.xpfarm.redstonetrain.listener.InteractionListener;
+import org.xpfarm.redstonetrain.listener.UsePermissionListener;
 import org.xpfarm.redstonetrain.model.SpeedModel;
 import org.xpfarm.redstonetrain.train.Train;
 import org.xpfarm.redstonetrain.train.TrainCodec;
@@ -58,9 +59,15 @@ import org.xpfarm.redstonetrain.train.TrainRegistry;
  * config-free and survive reloads, so no train state is lost.
  *
  * <p><strong>Per-tick display.</strong> {@link MovementController} deliberately does
- * not know about the boss bar; the scheduled task runs the controller and then pushes
- * a {@link ChargeDisplay#update} for every running train so riders see live charge
- * and speed.
+ * not know about the boss bar; the scheduled task runs the controller and, every
+ * {@link #HUD_REFRESH_TICKS} ticks while anyone is riding, pushes a
+ * {@link ChargeDisplay#update} for every running train so riders see live charge and
+ * speed.
+ *
+ * <p><strong>Idle cost.</strong> The movement task runs only while at least one engine
+ * is on: it is started when an engine is switched on (or a running train is restored
+ * from PDC) and cancels itself on the first tick no engine is running, so an empty or
+ * idle server schedules nothing.
  *
  * <p>Geyser/Bedrock safety: commands, chat components, boss bars, PDC, and
  * server-side physics only — no client-specific packets anywhere in the plugin.
@@ -79,6 +86,11 @@ public final class RedstoneTrainPlugin extends JavaPlugin {
     private @Nullable CouplingListener couplingListener;
     private @Nullable InteractionListener interactionListener;
     private @Nullable BukkitTask movementTask;
+    private @Nullable MovementController movementController;
+    private long movementTicks;
+
+    /** Rider HUDs are refreshed every this many ticks while trains run (4x a second). */
+    static final int HUD_REFRESH_TICKS = 5;
 
     @Override
     public void onEnable() {
@@ -102,8 +114,10 @@ public final class RedstoneTrainPlugin extends JavaPlugin {
         registry = new TrainRegistry();
         codec = new TrainCodec(keys);
 
-        // 3. Crafting recipes.
+        // 3. Crafting recipes, and the permission gate on crafting/placing train items
+        //    (config-free, registered once).
         RtRecipes.register(this, items, keys);
+        getServer().getPluginManager().registerEvents(new UsePermissionListener(items, keys), this);
 
         // 6. Restore trains from PDC: worlds/chunks already loaded now, later chunk
         //    loads via the EntitiesLoadEvent listener (registered once; config-free).
@@ -127,10 +141,7 @@ public final class RedstoneTrainPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (movementTask != null) {
-            movementTask.cancel();
-            movementTask = null;
-        }
+        stopMovementTask();
         if (display != null) {
             display.hideAll();
         }
@@ -147,9 +158,7 @@ public final class RedstoneTrainPlugin extends JavaPlugin {
      * re-shown from the fresh display so nobody keeps a stale bar.
      */
     private void wireConfigServices(RtConfig fresh) {
-        if (movementTask != null) {
-            movementTask.cancel();
-        }
+        stopMovementTask();
         if (couplingListener != null) {
             HandlerList.unregisterAll(couplingListener);
         }
@@ -171,23 +180,51 @@ public final class RedstoneTrainPlugin extends JavaPlugin {
         ChargeDisplay display = new ChargeDisplay(fresh);
         this.display = display;
         couplingListener = new CouplingListener(this, fresh, registry, codec, items, keys);
-        interactionListener =
-                new InteractionListener(this, fresh, registry, codec, items, display);
+        interactionListener = new InteractionListener(this, fresh, registry, codec, items,
+                display, this::ensureMovementTask);
         getServer().getPluginManager().registerEvents(couplingListener, this);
         getServer().getPluginManager().registerEvents(interactionListener, this);
 
-        MovementController controller = new MovementController(this, fresh, registry, codec);
-        movementTask = getServer().getScheduler().runTaskTimer(this, () -> {
-            controller.run();
-            // The controller is display-agnostic; push rider bar updates here.
+        movementController = new MovementController(this, fresh, registry, codec);
+        ensureMovementTask();
+
+        reshowRiderBars(display, registry);
+    }
+
+    /** Starts the movement task if it is not running and some engine is on. */
+    private void ensureMovementTask() {
+        TrainRegistry registry = this.registry;
+        if (movementTask != null || movementController == null || registry == null
+                || !isEnabled() || !registry.anyEngineOn()) {
+            return;
+        }
+        movementTask = getServer().getScheduler().runTaskTimer(this, this::tickMovement, 1L, 1L);
+    }
+
+    private void stopMovementTask() {
+        if (movementTask != null) {
+            movementTask.cancel();
+            movementTask = null;
+        }
+    }
+
+    /** One movement tick; cancels the task once no engine is running. */
+    private void tickMovement() {
+        TrainRegistry registry = Objects.requireNonNull(this.registry);
+        Objects.requireNonNull(movementController).run();
+        movementTicks++;
+        ChargeDisplay display = this.display;
+        // The controller is display-agnostic; push rider bar updates here, throttled.
+        if (display != null && display.hasViewers() && movementTicks % HUD_REFRESH_TICKS == 0) {
             for (Train train : registry.all()) {
                 if (train.engineOn()) {
                     display.update(train);
                 }
             }
-        }, 1L, 1L);
-
-        reshowRiderBars(display, registry);
+        }
+        if (!registry.anyEngineOn()) {
+            stopMovementTask();
+        }
     }
 
     /**
@@ -287,6 +324,9 @@ public final class RedstoneTrainPlugin extends JavaPlugin {
                 train.setSpeedPreset(SpeedModel.fallbackPreset(cfg));
             }
             registry.register(train);
+            if (train.engineOn()) {
+                ensureMovementTask();
+            }
             return true;
         }).orElse(false);
     }

@@ -41,6 +41,9 @@ import org.xpfarm.redstonetrain.train.TrainRegistry;
  * Right-click interactions with train members, plus the rider boss bar lifecycle and
  * the inter-member collision suppression the movement controller relies on.
  *
+ * <p>Every interaction with a train member, and mounting one, requires
+ * {@link UsePermission#NODE}; without it the click or mount is cancelled.
+ *
  * <p>Interaction rules ({@link #onPlayerInteractEntity}), main hand only:
  * <ul>
  *   <li>Train Wrench + sneaking, any member → uncouple the clicked car and every car
@@ -81,15 +84,18 @@ public final class InteractionListener implements Listener {
     private final TrainCodec codec;
     private final RtItems items;
     private final ChargeDisplay display;
+    private final Runnable onEngineStarted;
 
     public InteractionListener(Plugin plugin, RtConfig config, TrainRegistry registry,
-                               TrainCodec codec, RtItems items, ChargeDisplay display) {
+                               TrainCodec codec, RtItems items, ChargeDisplay display,
+                               Runnable onEngineStarted) {
         this.plugin = Objects.requireNonNull(plugin, "plugin");
         this.config = Objects.requireNonNull(config, "config");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.codec = Objects.requireNonNull(codec, "codec");
         this.items = Objects.requireNonNull(items, "items");
         this.display = Objects.requireNonNull(display, "display");
+        this.onEngineStarted = Objects.requireNonNull(onEngineStarted, "onEngineStarted");
     }
 
     // ------------------------------------------------------------------ events
@@ -105,6 +111,12 @@ public final class InteractionListener implements Listener {
             return;
         }
         Player player = event.getPlayer();
+        if (!UsePermission.allows(player)) {
+            // Covers every member: no wrench, fuel, engine toggle, or mounting by click.
+            event.setCancelled(true);
+            player.sendMessage(UsePermission.DENIED);
+            return;
+        }
         ItemStack held = player.getInventory().getItemInMainHand();
 
         if (items.isWrench(held)) {
@@ -140,21 +152,32 @@ public final class InteractionListener implements Listener {
         }
         persist(train);
         display.update(train);
+        if (train.engineOn()) {
+            onEngineStarted.run();
+        }
         player.sendMessage(train.engineOn()
                 ? Component.text("Engine on.", NamedTextColor.GREEN)
                 : Component.text("Engine off.", NamedTextColor.RED));
     }
 
-    /** A player entering any member of a train gets the charge boss bar. */
+    /**
+     * A player entering any member of a train gets the charge boss bar; a player
+     * without {@code redstonetrain.use} may not ride a train at all.
+     */
     @EventHandler(ignoreCancelled = true)
     public void onVehicleEnter(VehicleEnterEvent event) {
         if (!(event.getEntered() instanceof Player player)) {
             return;
         }
         Train train = registry.byMember(event.getVehicle().getUniqueId());
-        if (train != null) {
-            display.show(player, train);
+        if (train == null) {
+            return;
         }
+        if (!UsePermission.allows(player)) {
+            event.setCancelled(true);
+            return;
+        }
+        display.show(player, train);
     }
 
     /** Leaving the vehicle hides the bar (harmless no-op for non-train vehicles). */
