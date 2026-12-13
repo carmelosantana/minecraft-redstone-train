@@ -105,6 +105,12 @@ class RtItemsTest {
      */
     private static final class MapDataContainer implements PersistentDataContainer {
 
+        // Paper 26.3 added this to PersistentDataContainerView; unused by these tests.
+        @Override
+        public org.bukkit.persistence.PersistentDataType<?, ?> getPrimitiveStorageType(net.kyori.adventure.key.Key key) {
+            return null;
+        }
+
         private final Map<NamespacedKey, Object> data = new HashMap<>();
 
         @Override
